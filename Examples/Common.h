@@ -126,5 +126,6 @@ extern Example TextureTypeTest_Example;
 extern Example CompressedTextures_Example;
 extern Example Bloom_Example;
 extern Example UploadStride_Example;
+extern Example Query_Example;
 
 #endif

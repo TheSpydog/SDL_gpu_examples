@@ -55,6 +55,7 @@ add_executable(SDL_gpu_examples
     Examples/CompressedTextures.c
     Examples/Bloom.c
     Examples/UploadStride.c
+    Examples/Query.c
 )
 
 target_link_libraries(SDL_gpu_examples
