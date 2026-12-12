@@ -525,12 +525,12 @@ static int Draw(Context* context)
 		SDL_BindGPUIndexBuffer(renderPass, &(SDL_GPUBufferBinding){ .buffer = SceneIndexBuffer, .offset = 0 }, SDL_GPU_INDEXELEMENTSIZE_16BIT);
 		SDL_BindGPUVertexStorageBuffers(renderPass, 0, &SceneTransformBuffer, 1);
 		SDL_BindGPUGraphicsPipeline(renderPass, ScenePipeline);
+		SDL_DrawGPUIndexedPrimitives(renderPass, 36, 1, 0, 0, 0);
+
+		SDL_BindGPUVertexBuffers(renderPass, 2, &(SDL_GPUBufferBinding){ .buffer = SceneIDBuffer1 }, 1);
 		SDL_BeginGPUOcclusionQuery(renderPass, SDL_GPU_OCCLUSION_QUERY_PRECISE, 8);
 		SDL_DrawGPUIndexedPrimitives(renderPass, 36, 1, 0, 0, 0);
 		SDL_EndGPUOcclusionQuery(renderPass, 8);
-
-		SDL_BindGPUVertexBuffers(renderPass, 2, &(SDL_GPUBufferBinding){ .buffer = SceneIDBuffer1 }, 1);
-		SDL_DrawGPUIndexedPrimitives(renderPass, 36, 1, 0, 0, 0);
 
 		SDL_EndGPURenderPass(renderPass);
 
