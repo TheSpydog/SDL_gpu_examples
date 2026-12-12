@@ -45,6 +45,11 @@ typedef struct PositionVertex
 	float x, y, z;
 } PositionVertex;
 
+typedef struct Color
+{
+	Uint8 r, g, b, a;
+} Color;
+
 typedef struct PositionColorVertex
 {
 	float x, y, z;

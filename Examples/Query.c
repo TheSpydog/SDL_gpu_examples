@@ -1,8 +1,14 @@
 #include "Common.h"
 
 static SDL_GPUGraphicsPipeline* ScenePipeline;
-static SDL_GPUBuffer* SceneVertexBuffer;
+static SDL_GPUBuffer* ScenePositionBuffer;
+static SDL_GPUBuffer* SceneColorBuffer;
+static SDL_GPUBuffer* SceneIDBuffer0;
+static SDL_GPUBuffer* SceneIDBuffer1;
 static SDL_GPUBuffer* SceneIndexBuffer;
+
+static SDL_GPUBuffer* SceneTransformBuffer;
+static SDL_GPUTransferBuffer *TransformTransferBuffer;
 static SDL_GPUTexture* SceneDepthTexture;
 
 static float Time;
@@ -11,6 +17,7 @@ static float SceneWidth, SceneHeight;
 typedef struct QueryInfo
 {
 	SDL_GPUBuffer* timestampBuffer;
+	SDL_GPUBuffer* occlusionBuffer;
 	SDL_GPUFence *fence;
 	SDL_GPUTransferBuffer *transferBuffer;
 } QueryInfo;
@@ -38,7 +45,7 @@ static int Init(Context* context)
 	SDL_Log("Timestamp frequency: %f", TimestampFrequency);
 
     {
-        SDL_GPUShader* sceneVertexShader = LoadShader(context->Device, "PositionColorTransform.vert", 0, 1, 0, 0);
+        SDL_GPUShader* sceneVertexShader = LoadShader(context->Device, "PositionColorMultiTransform.vert", 0, 1, 1, 0);
         if (sceneVertexShader == NULL)
         {
 			SDL_Log("Failed to create 'PositionColorTransform' vertex shader!");
@@ -74,24 +81,33 @@ static int Init(Context* context)
 				.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE
 			},
 			.vertex_input_state = (SDL_GPUVertexInputState){
-				.num_vertex_buffers = 1,
+				.num_vertex_buffers = 3,
 				.vertex_buffer_descriptions = (SDL_GPUVertexBufferDescription[]){{
 					.slot = 0,
 					.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX,
-					.instance_step_rate = 0,
-					.pitch = sizeof(PositionColorVertex)
+					.pitch = sizeof(PositionVertex)
+				}, {
+					.slot = 1,
+					.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX,
+					.pitch = sizeof(Color)
+				}, {
+					.slot = 2,
+					.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX,
+					.pitch = sizeof(Uint32)
 				}},
-				.num_vertex_attributes = 2,
+				.num_vertex_attributes = 3,
 				.vertex_attributes = (SDL_GPUVertexAttribute[]){{
 					.buffer_slot = 0,
 					.format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
 					.location = 0,
-					.offset = 0
 				}, {
-					.buffer_slot = 0,
+					.buffer_slot = 1,
 					.format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM,
 					.location = 1,
-					.offset = sizeof(float) * 3
+				}, {
+					.buffer_slot = 2,
+					.format = SDL_GPU_VERTEXELEMENTFORMAT_UINT,
+					.location = 2,
 				}}
 			},
 			.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
@@ -135,11 +151,35 @@ static int Init(Context* context)
 
     // Create & Upload Buffers
 	{
-		SceneVertexBuffer = SDL_CreateGPUBuffer(
+		ScenePositionBuffer = SDL_CreateGPUBuffer(
 			context->Device,
 			&(SDL_GPUBufferCreateInfo) {
 				.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
-				.size = sizeof(PositionColorVertex) * 24
+				.size = sizeof(PositionVertex) * 24
+			}
+		);
+
+		SceneColorBuffer = SDL_CreateGPUBuffer(
+			context->Device,
+			&(SDL_GPUBufferCreateInfo) {
+				.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
+				.size = sizeof(Color) * 24
+			}
+		);
+
+		SceneIDBuffer0 = SDL_CreateGPUBuffer(
+			context->Device,
+			&(SDL_GPUBufferCreateInfo) {
+				.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
+				.size = sizeof(Uint32) * 24
+			}
+		);
+
+		SceneIDBuffer1 = SDL_CreateGPUBuffer(
+			context->Device,
+			&(SDL_GPUBufferCreateInfo) {
+				.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
+				.size = sizeof(Uint32) * 24
 			}
 		);
 
@@ -151,6 +191,22 @@ static int Init(Context* context)
 			}
 		);
 
+		SceneTransformBuffer = SDL_CreateGPUBuffer(
+			context->Device,
+			&(SDL_GPUBufferCreateInfo){
+				.usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+				.size = sizeof(Matrix4x4) * 2
+			}
+		);
+
+		TransformTransferBuffer = SDL_CreateGPUTransferBuffer(
+			context->Device,
+			&(SDL_GPUTransferBufferCreateInfo){
+				.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
+				.size = sizeof(Matrix4x4) * 2
+			}
+		);
+
 		for (Uint32 i = 0; i < QUERY_INFO_COUNT; i += 1) {
 			QueryInfos[i].timestampBuffer = SDL_CreateGPUBuffer(
 				context->Device,
@@ -159,11 +215,19 @@ static int Init(Context* context)
 					.size = 16
 				});
 
+			QueryInfos[i].occlusionBuffer = SDL_CreateGPUBuffer(
+				context->Device,
+				&(SDL_GPUBufferCreateInfo) {
+					.usage = SDL_GPU_BUFFERUSAGE_QUERY,
+					.size = 8
+				}
+			);
+
 			QueryInfos[i].transferBuffer = SDL_CreateGPUTransferBuffer(
 				context->Device,
 				&(SDL_GPUTransferBufferCreateInfo){
 					.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
-					.size = 16
+					.size = 24
 				}
 			);
 		}
@@ -172,47 +236,91 @@ static int Init(Context* context)
 			context->Device,
 			&(SDL_GPUTransferBufferCreateInfo) {
 				.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-				.size = (sizeof(PositionColorVertex) * 24) + (sizeof(Uint16) * 36)
+				.size = ((sizeof(PositionVertex) + sizeof(Color) + sizeof(Uint32) * 2) * 24) + (sizeof(Uint16) * 36)
 			}
 		);
 
-		PositionColorVertex* transferData = SDL_MapGPUTransferBuffer(
+		void* transferData = SDL_MapGPUTransferBuffer(
 			context->Device,
 			bufferTransferBuffer,
 			false
 		);
 
-		transferData[0] = (PositionColorVertex) { -10, -10, -10, 255, 0, 0, 255 };
-		transferData[1] = (PositionColorVertex) { 10, -10, -10, 255, 0, 0, 255 };
-		transferData[2] = (PositionColorVertex) { 10, 10, -10, 255, 0, 0, 255 };
-		transferData[3] = (PositionColorVertex) { -10, 10, -10, 255, 0, 0, 255 };
+		PositionVertex *positionData = transferData;
 
-		transferData[4] = (PositionColorVertex) { -10, -10, 10, 255, 255, 0, 255 };
-		transferData[5] = (PositionColorVertex) { 10, -10, 10, 255, 255, 0, 255 };
-		transferData[6] = (PositionColorVertex) { 10, 10, 10, 255, 255, 0, 255 };
-		transferData[7] = (PositionColorVertex) { -10, 10, 10, 255, 255, 0, 255 };
+		positionData[0] = (PositionVertex) { -10, -10, -10 };
+		positionData[1] = (PositionVertex) { 10, -10, -10 };
+		positionData[2] = (PositionVertex) { 10, 10, -10 };
+		positionData[3] = (PositionVertex) { -10, 10, -10 };
 
-		transferData[8] = (PositionColorVertex) { -10, -10, -10, 255, 0, 255, 255 };
-		transferData[9] = (PositionColorVertex) { -10, 10, -10, 255, 0, 255, 255 };
-		transferData[10] = (PositionColorVertex) { -10, 10, 10, 255, 0, 255, 255 };
-		transferData[11] = (PositionColorVertex) { -10, -10, 10, 255, 0, 255, 255 };
+		positionData[4] = (PositionVertex) { -10, -10, 10 };
+		positionData[5] = (PositionVertex) { 10, -10, 10 };
+		positionData[6] = (PositionVertex) { 10, 10, 10 };
+		positionData[7] = (PositionVertex) { -10, 10, 10 };
 
-		transferData[12] = (PositionColorVertex) { 10, -10, -10, 0, 255, 0, 255 };
-		transferData[13] = (PositionColorVertex) { 10, 10, -10, 0, 255, 0, 255 };
-		transferData[14] = (PositionColorVertex) { 10, 10, 10, 0, 255, 0, 255 };
-		transferData[15] = (PositionColorVertex) { 10, -10, 10, 0, 255, 0, 255 };
+		positionData[8] = (PositionVertex) { -10, -10, -10 };
+		positionData[9] = (PositionVertex) { -10, 10, -10 };
+		positionData[10] = (PositionVertex) { -10, 10, 10 };
+		positionData[11] = (PositionVertex) { -10, -10, 10 };
 
-		transferData[16] = (PositionColorVertex) { -10, -10, -10, 0, 255, 255, 255 };
-		transferData[17] = (PositionColorVertex) { -10, -10, 10, 0, 255, 255, 255 };
-		transferData[18] = (PositionColorVertex) { 10, -10, 10, 0, 255, 255, 255 };
-		transferData[19] = (PositionColorVertex) { 10, -10, -10, 0, 255, 255, 255 };
+		positionData[12] = (PositionVertex) { 10, -10, -10, };
+		positionData[13] = (PositionVertex) { 10, 10, -10, };
+		positionData[14] = (PositionVertex) { 10, 10, 10, };
+		positionData[15] = (PositionVertex) { 10, -10, 10 };
 
-		transferData[20] = (PositionColorVertex) { -10, 10, -10, 0, 0, 255, 255 };
-		transferData[21] = (PositionColorVertex) { -10, 10, 10, 0, 0, 255, 255 };
-		transferData[22] = (PositionColorVertex) { 10, 10, 10, 0, 0, 255, 255 };
-		transferData[23] = (PositionColorVertex) { 10, 10, -10, 0, 0, 255, 255 };
+		positionData[16] = (PositionVertex) { -10, -10, -10 };
+		positionData[17] = (PositionVertex) { -10, -10, 10 };
+		positionData[18] = (PositionVertex) { 10, -10, 10 };
+		positionData[19] = (PositionVertex) { 10, -10, -10 };
 
-		Uint16* indexData = (Uint16*) &transferData[24];
+		positionData[20] = (PositionVertex) { -10, 10, -10 };
+		positionData[21] = (PositionVertex) { -10, 10, 10 };
+		positionData[22] = (PositionVertex) { 10, 10, 10 };
+		positionData[23] = (PositionVertex) { 10, 10, -10 };
+
+		Color *colorData = transferData + (sizeof(PositionVertex) * 24);
+
+		colorData[0] = (Color) { 255, 0, 0, 255 };
+		colorData[1] = (Color) { 255, 0, 0, 255 };
+		colorData[2] = (Color) { 255, 0, 0, 255 };
+		colorData[3] = (Color) { 255, 0, 0, 255 };
+
+		colorData[4] = (Color) { 255, 255, 0, 255 };
+		colorData[5] = (Color) { 255, 255, 0, 255 };
+		colorData[6] = (Color) { 255, 255, 0, 255 };
+		colorData[7] = (Color) { 255, 255, 0, 255 };
+
+		colorData[8] = (Color)  { 255, 0, 255, 255 };
+		colorData[9] = (Color)  { 255, 0, 255, 255 };
+		colorData[10] = (Color) { 255, 0, 255, 255 };
+		colorData[11] = (Color) { 255, 0, 255, 255 };
+
+		colorData[12] = (Color) { 0, 255, 0, 255 };
+		colorData[13] = (Color) { 0, 255, 0, 255 };
+		colorData[14] = (Color) { 0, 255, 0, 255 };
+		colorData[15] = (Color) { 0, 255, 0, 255 };
+
+		colorData[16] = (Color) { 0, 255, 255, 255 };
+		colorData[17] = (Color) { 0, 255, 255, 255 };
+		colorData[18] = (Color) { 0, 255, 255, 255 };
+		colorData[19] = (Color) { 0, 255, 255, 255 };
+
+		colorData[20] = (Color) { 0, 0, 255, 255 };
+		colorData[21] = (Color) { 0, 0, 255, 255 };
+		colorData[22] = (Color) { 0, 0, 255, 255 };
+		colorData[23] = (Color) { 0, 0, 255, 255 };
+
+		Uint32 *idData = transferData + (sizeof(PositionVertex) + sizeof(Color)) * 24;
+
+		for (Uint32 i = 0; i < 24; i += 1) {
+			idData[i] = 0;
+		}
+
+		for (Uint32 i = 24; i < 48; i += 1) {
+			idData[i] = 1;
+		}
+
+		Uint16 *indexData = transferData + (sizeof(PositionVertex) + sizeof(Color) + sizeof(Uint32) * 2) * 24;
 		Uint16 indices[] = {
 			0, 1, 2, 0, 2, 3,
 			4, 5, 6, 4, 6, 7,
@@ -236,9 +344,9 @@ static int Init(Context* context)
 				.offset = 0
 			},
 			&(SDL_GPUBufferRegion) {
-				.buffer = SceneVertexBuffer,
+				.buffer = ScenePositionBuffer,
 				.offset = 0,
-				.size = sizeof(PositionColorVertex) * 24
+				.size = sizeof(PositionVertex) * 24
 			},
 			false
 		);
@@ -247,7 +355,49 @@ static int Init(Context* context)
 			copyPass,
 			&(SDL_GPUTransferBufferLocation) {
 				.transfer_buffer = bufferTransferBuffer,
-				.offset = sizeof(PositionColorVertex) * 24
+				.offset = sizeof(PositionVertex) * 24
+			},
+			&(SDL_GPUBufferRegion) {
+				.buffer = SceneColorBuffer,
+				.offset = 0,
+				.size = sizeof(Color) * 24
+			},
+			false
+		);
+
+		SDL_UploadToGPUBuffer(
+			copyPass,
+			&(SDL_GPUTransferBufferLocation) {
+				.transfer_buffer = bufferTransferBuffer,
+				.offset = (sizeof(PositionVertex) + sizeof(Color)) * 24
+			},
+			&(SDL_GPUBufferRegion) {
+				.buffer = SceneIDBuffer0,
+				.offset = 0,
+				.size = sizeof(Uint32) * 24
+			},
+			false
+		);
+
+		SDL_UploadToGPUBuffer(
+			copyPass,
+			&(SDL_GPUTransferBufferLocation) {
+				.transfer_buffer = bufferTransferBuffer,
+				.offset = (sizeof(PositionVertex) + sizeof(Color) + sizeof(Uint32)) * 24
+			},
+			&(SDL_GPUBufferRegion) {
+				.buffer = SceneIDBuffer1,
+				.offset = 0,
+				.size = sizeof(Uint32) * 24
+			},
+			false
+		);
+
+		SDL_UploadToGPUBuffer(
+			copyPass,
+			&(SDL_GPUTransferBufferLocation) {
+				.transfer_buffer = bufferTransferBuffer,
+				.offset = (sizeof(PositionVertex) + sizeof(Color) + sizeof(Uint32) * 2) * 24
 			},
 			&(SDL_GPUBufferRegion) {
 				.buffer = SceneIndexBuffer,
@@ -290,9 +440,8 @@ static int Draw(Context* context)
 
     if (swapchainTexture != NULL)
 	{
-		// Render the 3D Scene (Color and Depth pass)
 		float nearPlane = 20.0f;
-		float farPlane = 60.0f;
+		float farPlane = 300.0f;
 
 		Matrix4x4 proj = Matrix4x4_CreatePerspectiveFieldOfView(
 			75.0f * SDL_PI_F / 180.0f,
@@ -301,10 +450,32 @@ static int Draw(Context* context)
 			farPlane
 		);
 		Matrix4x4 view = Matrix4x4_CreateLookAt(
-			(Vector3) { SDL_cosf(Time) * 30, 30, SDL_sinf(Time) * 30 },
+			(Vector3) { 0, 10, 30 },
 			(Vector3) { 0, 0, 0 },
 			(Vector3) { 0, 1, 0 }
 		);
+
+		Matrix4x4 *transforms = SDL_MapGPUTransferBuffer(
+			context->Device,
+			TransformTransferBuffer,
+			true);
+
+		transforms[0] = Matrix4x4_CreateRotationZ(2 * SDL_cosf(Time));
+		transforms[1] = Matrix4x4_CreateTranslation(40 * SDL_sinf(Time), 0, -80);
+
+		SDL_GPUCopyPass *copyPass = SDL_BeginGPUCopyPass(cmdbuf);
+		SDL_UploadToGPUBuffer(
+			copyPass,
+			&(SDL_GPUTransferBufferLocation){
+				.transfer_buffer = TransformTransferBuffer,
+			},
+			&(SDL_GPUBufferRegion){
+				.buffer = SceneTransformBuffer,
+				.size = sizeof(Matrix4x4) * 2
+			},
+			false
+		);
+		SDL_EndGPUCopyPass(copyPass);
 
 		Matrix4x4 viewproj = Matrix4x4_Multiply(view, proj);
 
@@ -334,18 +505,32 @@ static int Draw(Context* context)
         renderPassInfo.num_color_targets = 1;
         renderPassInfo.depth_stencil_target_info = &depthStencilTargetInfo;
 		renderPassInfo.timestamp_info = &timestampInfo;
+		renderPassInfo.occlusion_buffer = QueryInfos[QueryIndex].occlusionBuffer;
 
 		SDL_PushGPUVertexUniformData(cmdbuf, 0, &viewproj, sizeof(viewproj));
 		SDL_PushGPUFragmentUniformData(cmdbuf, 0, (float[]) { nearPlane, farPlane }, 8);
 
 		SDL_GPURenderPass* renderPass = SDL_BeginGPURenderPass2(cmdbuf, &renderPassInfo);
-		SDL_BindGPUVertexBuffers(renderPass, 0, &(SDL_GPUBufferBinding){.buffer = SceneVertexBuffer, .offset = 0 }, 1);
+		SDL_BindGPUVertexBuffers(renderPass, 0, (SDL_GPUBufferBinding[]){{
+			.buffer = ScenePositionBuffer,
+		}, {
+			.buffer = SceneColorBuffer
+		}, {
+			.buffer = SceneIDBuffer0
+		}}, 3);
 		SDL_BindGPUIndexBuffer(renderPass, &(SDL_GPUBufferBinding){ .buffer = SceneIndexBuffer, .offset = 0 }, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+		SDL_BindGPUVertexStorageBuffers(renderPass, 0, &SceneTransformBuffer, 1);
 		SDL_BindGPUGraphicsPipeline(renderPass, ScenePipeline);
 		SDL_DrawGPUIndexedPrimitives(renderPass, 36, 1, 0, 0, 0);
+
+		SDL_BeginGPUOcclusionQuery(renderPass, SDL_GPU_OCCLUSION_QUERY_BINARY, 0);
+		SDL_BindGPUVertexBuffers(renderPass, 2, &(SDL_GPUBufferBinding){ .buffer = SceneIDBuffer1 }, 1);
+		SDL_DrawGPUIndexedPrimitives(renderPass, 36, 1, 0, 0, 0);
+		SDL_EndGPUOcclusionQuery(renderPass, 0);
+
 		SDL_EndGPURenderPass(renderPass);
 
-		SDL_GPUCopyPass* copyPass = SDL_BeginGPUCopyPass(cmdbuf);
+		copyPass = SDL_BeginGPUCopyPass(cmdbuf);
 		SDL_DownloadFromGPUBuffer(
 			copyPass,
 			&(SDL_GPUBufferRegion) {
@@ -357,6 +542,15 @@ static int Draw(Context* context)
 				.transfer_buffer = QueryInfos[QueryIndex].transferBuffer,
 				.offset = 0
 			});
+		SDL_DownloadFromGPUBuffer(
+			copyPass,
+			&(SDL_GPUBufferRegion) {
+				.buffer = QueryInfos[QueryIndex].occlusionBuffer,
+				.offset = 16,
+				.size = 8
+			},
+			false
+		);
 		SDL_EndGPUCopyPass(copyPass);
     }
 
@@ -365,15 +559,20 @@ static int Draw(Context* context)
 
 	while (QueryInfos[PendingQueryIndex].fence != NULL) {
 		if (SDL_QueryGPUFence(context->Device, QueryInfos[PendingQueryIndex].fence)) {
-			Uint64 *mapPointer = SDL_MapGPUTransferBuffer(
+			void *mapPointer = SDL_MapGPUTransferBuffer(
 				context->Device,
 				QueryInfos[PendingQueryIndex].transferBuffer,
 				false
 			);
 
-			float duration = (mapPointer[1] - mapPointer[0]) * TimestampFrequency / 1000000;
-			SDL_Log("timestamp start: %llu, timestamp end: %llu", mapPointer[0], mapPointer[1]);
+			Uint64 *timestampPointer = mapPointer;
+
+			float duration = (timestampPointer[1] - timestampPointer[0]) * TimestampFrequency / 1000000;
+			SDL_Log("timestamp start: %llu, timestamp end: %llu", timestampPointer[0], timestampPointer[1]);
 			SDL_Log("Frame %i render pass duration: %fms", PendingQueryFrame, duration);
+
+			Uint64 *occlusionPointer = mapPointer + 16;
+			SDL_Log("occlusion: %llu", occlusionPointer[0]);
 			SDL_UnmapGPUTransferBuffer(context->Device, QueryInfos[PendingQueryIndex].transferBuffer);
 
 			SDL_ReleaseGPUFence(context->Device, QueryInfos[PendingQueryIndex].fence);
@@ -390,7 +589,10 @@ static int Draw(Context* context)
 static void Quit(Context* context)
 {
     SDL_ReleaseGPUGraphicsPipeline(context->Device, ScenePipeline);
-	SDL_ReleaseGPUBuffer(context->Device, SceneVertexBuffer);
+	SDL_ReleaseGPUBuffer(context->Device, ScenePositionBuffer);
+	SDL_ReleaseGPUBuffer(context->Device, SceneColorBuffer);
+	SDL_ReleaseGPUBuffer(context->Device, SceneIDBuffer0);
+	SDL_ReleaseGPUBuffer(context->Device, SceneIDBuffer1);
 	SDL_ReleaseGPUBuffer(context->Device, SceneIndexBuffer);
 
     CommonQuit(context);
