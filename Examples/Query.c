@@ -25,9 +25,9 @@ typedef struct QueryInfo
 // Assuming that we get limited by frames in flight.
 #define QUERY_INFO_COUNT 3
 static QueryInfo QueryInfos[QUERY_INFO_COUNT];
-static int QueryIndex = 0;
-static int PendingQueryIndex = 0;
-static int PendingQueryFrame = 0;
+static int QueryIndex;
+static int PendingQueryIndex;
+static int PendingQueryFrame;
 
 static float TimestampFrequency;
 
@@ -39,6 +39,10 @@ static int Init(Context* context)
         return result;
     }
 
+	Time = 0;
+	QueryIndex = 0;
+	PendingQueryIndex = 0;
+	PendingQueryFrame = 0;
 	SDL_zeroa(QueryInfos);
 	// FIXME: what if this returns 0?
 	TimestampFrequency = SDL_GetGPUTimestampFrequency(context->Device);
@@ -219,7 +223,7 @@ static int Init(Context* context)
 				context->Device,
 				&(SDL_GPUBufferCreateInfo) {
 					.usage = SDL_GPU_BUFFERUSAGE_QUERY,
-					.size = 8
+					.size = 16
 				}
 			);
 
@@ -461,7 +465,7 @@ static int Draw(Context* context)
 			true);
 
 		transforms[0] = Matrix4x4_CreateRotationZ(2 * SDL_cosf(Time));
-		transforms[1] = Matrix4x4_CreateTranslation(40 * SDL_sinf(Time), 0, -80);
+		transforms[1] = Matrix4x4_CreateTranslation(60 * SDL_sinf(Time), 0, -80);
 
 		SDL_GPUCopyPass *copyPass = SDL_BeginGPUCopyPass(cmdbuf);
 		SDL_UploadToGPUBuffer(
@@ -521,12 +525,12 @@ static int Draw(Context* context)
 		SDL_BindGPUIndexBuffer(renderPass, &(SDL_GPUBufferBinding){ .buffer = SceneIndexBuffer, .offset = 0 }, SDL_GPU_INDEXELEMENTSIZE_16BIT);
 		SDL_BindGPUVertexStorageBuffers(renderPass, 0, &SceneTransformBuffer, 1);
 		SDL_BindGPUGraphicsPipeline(renderPass, ScenePipeline);
+		SDL_BeginGPUOcclusionQuery(renderPass, SDL_GPU_OCCLUSION_QUERY_PRECISE, 8);
 		SDL_DrawGPUIndexedPrimitives(renderPass, 36, 1, 0, 0, 0);
+		SDL_EndGPUOcclusionQuery(renderPass, 8);
 
-		SDL_BeginGPUOcclusionQuery(renderPass, SDL_GPU_OCCLUSION_QUERY_BINARY, 0);
 		SDL_BindGPUVertexBuffers(renderPass, 2, &(SDL_GPUBufferBinding){ .buffer = SceneIDBuffer1 }, 1);
 		SDL_DrawGPUIndexedPrimitives(renderPass, 36, 1, 0, 0, 0);
-		SDL_EndGPUOcclusionQuery(renderPass, 0);
 
 		SDL_EndGPURenderPass(renderPass);
 
@@ -546,11 +550,13 @@ static int Draw(Context* context)
 			copyPass,
 			&(SDL_GPUBufferRegion) {
 				.buffer = QueryInfos[QueryIndex].occlusionBuffer,
-				.offset = 16,
+				.offset = 8,
 				.size = 8
 			},
-			false
-		);
+			&(SDL_GPUTransferBufferLocation) {
+				.transfer_buffer = QueryInfos[QueryIndex].transferBuffer,
+				.offset = 16
+			});
 		SDL_EndGPUCopyPass(copyPass);
     }
 
@@ -559,20 +565,17 @@ static int Draw(Context* context)
 
 	while (QueryInfos[PendingQueryIndex].fence != NULL) {
 		if (SDL_QueryGPUFence(context->Device, QueryInfos[PendingQueryIndex].fence)) {
-			void *mapPointer = SDL_MapGPUTransferBuffer(
+			Uint64 *queryPointer = SDL_MapGPUTransferBuffer(
 				context->Device,
 				QueryInfos[PendingQueryIndex].transferBuffer,
 				false
 			);
 
-			Uint64 *timestampPointer = mapPointer;
-
-			float duration = (timestampPointer[1] - timestampPointer[0]) * TimestampFrequency / 1000000;
-			SDL_Log("timestamp start: %llu, timestamp end: %llu", timestampPointer[0], timestampPointer[1]);
+			float duration = (queryPointer[1] - queryPointer[0]) * TimestampFrequency / 1000000;
+			SDL_Log("timestamp start: %llu, timestamp end: %llu", queryPointer[0], queryPointer[1]);
 			SDL_Log("Frame %i render pass duration: %fms", PendingQueryFrame, duration);
+			SDL_Log("occlusion: %llu", queryPointer[2]);
 
-			Uint64 *occlusionPointer = mapPointer + 16;
-			SDL_Log("occlusion: %llu", occlusionPointer[0]);
 			SDL_UnmapGPUTransferBuffer(context->Device, QueryInfos[PendingQueryIndex].transferBuffer);
 
 			SDL_ReleaseGPUFence(context->Device, QueryInfos[PendingQueryIndex].fence);
@@ -594,6 +597,15 @@ static void Quit(Context* context)
 	SDL_ReleaseGPUBuffer(context->Device, SceneIDBuffer0);
 	SDL_ReleaseGPUBuffer(context->Device, SceneIDBuffer1);
 	SDL_ReleaseGPUBuffer(context->Device, SceneIndexBuffer);
+	SDL_ReleaseGPUTexture(context->Device, SceneDepthTexture);
+	SDL_ReleaseGPUBuffer(context->Device, SceneTransformBuffer);
+	SDL_ReleaseGPUTransferBuffer(context->Device, TransformTransferBuffer);
+
+	for (Uint32 i = 0; i < QUERY_INFO_COUNT; i += 1) {
+		SDL_ReleaseGPUBuffer(context->Device, QueryInfos[i].occlusionBuffer);
+		SDL_ReleaseGPUBuffer(context->Device, QueryInfos[i].timestampBuffer);
+		SDL_ReleaseGPUTransferBuffer(context->Device, QueryInfos[i].transferBuffer);
+	}
 
     CommonQuit(context);
 }
