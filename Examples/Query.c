@@ -206,7 +206,7 @@ static int Init(Context* context)
 		TransformTransferBuffer = SDL_CreateGPUTransferBuffer(
 			context->Device,
 			&(SDL_GPUTransferBufferCreateInfo){
-				.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
+				.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
 				.size = sizeof(Matrix4x4) * 2
 			}
 		);
