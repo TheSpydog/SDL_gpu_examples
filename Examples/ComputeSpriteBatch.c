@@ -533,7 +533,6 @@ static int Draw(Context* context)
 				false
 			);
 
-			SDL_Log("start: %llu, end: %llu", queryPointer[0], queryPointer[1]);
 			float duration = (queryPointer[1] - queryPointer[0]) * TimestampFrequency / 1000000;
 			SDL_Log("Frame %i compute pass duration: %fms", PendingQueryFrame, duration);
 
