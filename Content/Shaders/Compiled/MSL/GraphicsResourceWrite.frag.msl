@@ -21,10 +21,10 @@ struct main0_in
     float4 in_var_TEXCOORD0 [[user(locn0)]];
 };
 
-[[ early_fragment_tests ]] fragment main0_out main0(main0_in in [[stage_in]], device type_RWStructuredBuffer_uint& OverdrawBuffer [[buffer(0)]], texture2d<float, access::write> WriteTexture [[texture(0)]], float4 gl_FragCoord [[position]])
+[[ early_fragment_tests ]] fragment main0_out main0(main0_in in [[stage_in]], device type_RWStructuredBuffer_uint& WriteBuffer [[buffer(0)]], texture2d<float, access::write> WriteTexture [[texture(0)]], float4 gl_FragCoord [[position]])
 {
     main0_out out = {};
-    uint _31 = atomic_fetch_add_explicit((device atomic_uint*)&OverdrawBuffer._m0[0u], 1u, memory_order_relaxed);
+    uint _31 = atomic_fetch_add_explicit((device atomic_uint*)&WriteBuffer._m0[0u], 1u, memory_order_relaxed);
     WriteTexture.write(in.in_var_TEXCOORD0.yzxw, uint2(uint2(int2(gl_FragCoord.xy))));
     out.out_var_SV_Target0 = in.in_var_TEXCOORD0;
     return out;

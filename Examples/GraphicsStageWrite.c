@@ -8,7 +8,8 @@ static SDL_GPUBuffer* SceneIndexBuffer;
 static SDL_GPUTexture* SceneColorTexture;
 static SDL_GPUTexture* SceneDepthTexture;
 static SDL_GPUTexture* StorageWriteTexture;
-static SDL_GPUBuffer* SceneStorageBuffer;
+static SDL_GPUBuffer* SceneVertexProcessBuffer;
+static SDL_GPUBuffer* ScenePixelWriteBuffer;
 static SDL_GPUTexture* SceneBufferCopyTexture;
 static SDL_GPUTransferBuffer *SceneTransferBuffer;
 
@@ -45,7 +46,7 @@ static int Init(Context* context)
 
 	// Creates the Shaders & Pipelines
 	{
-		SDL_GPUShader* sceneVertexShader = LoadShader(context->Device, "PositionColorTransform.vert", 0, 1, 0, 0);
+		SDL_GPUShader* sceneVertexShader = LoadShader2(context->Device, "PositionColorTransformWrite.vert", 0, 1, 0, 0, 1, 0);
 		if (sceneVertexShader == NULL)
 		{
 			SDL_Log("Failed to create 'PositionColorTransform' vertex shader!");
@@ -191,7 +192,15 @@ static int Init(Context* context)
 			}
         );
 
-        SceneStorageBuffer = SDL_CreateGPUBuffer(
+        SceneVertexProcessBuffer = SDL_CreateGPUBuffer(
+            context->Device,
+            &(SDL_GPUBufferCreateInfo){
+                .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE,
+                .size = 4
+            }
+        );
+
+        ScenePixelWriteBuffer = SDL_CreateGPUBuffer(
             context->Device,
             &(SDL_GPUBufferCreateInfo){
                 .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE,
@@ -243,7 +252,7 @@ static int Init(Context* context)
 				context->Device,
 				&(SDL_GPUTransferBufferCreateInfo){
 					.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
-					.size = 4
+					.size = 8
 				}
 			);
 		}
@@ -410,7 +419,18 @@ static int Draw(Context* context)
                 .transfer_buffer = SceneTransferBuffer
             },
             &(SDL_GPUBufferRegion){
-                .buffer = SceneStorageBuffer,
+                .buffer = SceneVertexProcessBuffer,
+                .size = 4
+            },
+            false
+        );
+        SDL_UploadToGPUBuffer(
+            clearBufferPass,
+            &(SDL_GPUTransferBufferLocation){
+                .transfer_buffer = SceneTransferBuffer
+            },
+            &(SDL_GPUBufferRegion){
+                .buffer = ScenePixelWriteBuffer,
                 .size = 4
             },
             false);
@@ -446,12 +466,16 @@ static int Draw(Context* context)
         renderPassInfo.color_target_infos = &colorTargetInfo;
         renderPassInfo.num_color_targets = 1;
         renderPassInfo.depth_stencil_target_info = &depthStencilTargetInfo;
+        renderPassInfo.readwrite_vertex_storage_buffer_bindings = &(SDL_GPUStorageBufferReadWriteBinding){
+            .buffer = SceneVertexProcessBuffer
+        };
+        renderPassInfo.num_readwrite_vertex_storage_buffer_bindings = 1;
         renderPassInfo.readwrite_fragment_storage_texture_bindings = &(SDL_GPUStorageTextureReadWriteBinding){
             .texture = StorageWriteTexture
         };
         renderPassInfo.num_readwrite_fragment_storage_texture_bindings = 1;
         renderPassInfo.readwrite_fragment_storage_buffer_bindings = &(SDL_GPUStorageBufferReadWriteBinding) {
-            .buffer = SceneStorageBuffer
+            .buffer = ScenePixelWriteBuffer
         };
         renderPassInfo.num_readwrite_fragment_storage_buffer_bindings = 1;
 
@@ -470,11 +494,22 @@ static int Draw(Context* context)
         SDL_DownloadFromGPUBuffer(
             copyPass,
             &(SDL_GPUBufferRegion){
-                .buffer = SceneStorageBuffer,
+                .buffer = SceneVertexProcessBuffer,
                 .size = 4
             },
             &(SDL_GPUTransferBufferLocation){
                 .transfer_buffer = DownloadInfos[DownloadIndex].transferBuffer,
+                .offset = 0
+            });
+        SDL_DownloadFromGPUBuffer(
+            copyPass,
+            &(SDL_GPUBufferRegion){
+                .buffer = ScenePixelWriteBuffer,
+                .size = 4
+            },
+            &(SDL_GPUTransferBufferLocation){
+                .transfer_buffer = DownloadInfos[DownloadIndex].transferBuffer,
+                .offset = 4
             });
         SDL_EndGPUCopyPass(copyPass);
 
@@ -518,7 +553,8 @@ static int Draw(Context* context)
 				DownloadInfos[PendingDownloadIndex].transferBuffer,
 				false
 			);
-			SDL_Log("pixels drawn on frame %u: %u", PendingDownloadFrame, dataPointer[0]);
+            SDL_Log("vertices processed on frame %u: %u", PendingDownloadFrame, dataPointer[0]);
+			SDL_Log("pixels drawn on frame %u: %u", PendingDownloadFrame, dataPointer[1]);
 			SDL_UnmapGPUTransferBuffer(context->Device, DownloadInfos[PendingDownloadIndex].transferBuffer);
 
 			SDL_ReleaseGPUFence(context->Device, DownloadInfos[PendingDownloadIndex].fence);
@@ -535,10 +571,20 @@ static int Draw(Context* context)
 static void Quit(Context* context)
 {
 	SDL_ReleaseGPUGraphicsPipeline(context->Device, ScenePipeline);
-	SDL_ReleaseGPUTexture(context->Device, SceneDepthTexture);
 	SDL_ReleaseGPUBuffer(context->Device, SceneVertexBuffer);
 	SDL_ReleaseGPUBuffer(context->Device, SceneIndexBuffer);
+    SDL_ReleaseGPUTexture(context->Device, SceneColorTexture);
+    SDL_ReleaseGPUTexture(context->Device, SceneDepthTexture);
+    SDL_ReleaseGPUTexture(context->Device, StorageWriteTexture);
+    SDL_ReleaseGPUBuffer(context->Device, SceneVertexProcessBuffer);
+    SDL_ReleaseGPUBuffer(context->Device, ScenePixelWriteBuffer);
+    SDL_ReleaseGPUTexture(context->Device, SceneBufferCopyTexture);
+    SDL_ReleaseGPUTransferBuffer(context->Device, SceneTransferBuffer);
 	SDL_ReleaseGPUSampler(context->Device, NearestSampler);
+
+    for (Uint32 i = 0; i < DOWNLOAD_INFO_COUNT; i += 1) {
+        SDL_ReleaseGPUTransferBuffer(context->Device, DownloadInfos[i].transferBuffer);
+    }
 
 	CommonQuit(context);
 }
