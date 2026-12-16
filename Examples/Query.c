@@ -216,7 +216,7 @@ static int Init(Context* context)
 				context->Device,
 				&(SDL_GPUBufferCreateInfo) {
 					.usage = SDL_GPU_BUFFERUSAGE_QUERY,
-					.size = 16
+					.size = 32
 				});
 
 			QueryInfos[i].occlusionBuffer = SDL_CreateGPUBuffer(
@@ -231,7 +231,7 @@ static int Init(Context* context)
 				context->Device,
 				&(SDL_GPUTransferBufferCreateInfo){
 					.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
-					.size = 24
+					.size = 48
 				}
 			);
 		}
@@ -467,7 +467,15 @@ static int Draw(Context* context)
 		transforms[0] = Matrix4x4_CreateRotationZ(2 * SDL_cosf(Time));
 		transforms[1] = Matrix4x4_CreateTranslation(60 * SDL_sinf(Time), 0, -80);
 
-		SDL_GPUCopyPass *copyPass = SDL_BeginGPUCopyPass(cmdbuf);
+		SDL_GPUTimestampInfo timestampInfo = { 0 };
+		timestampInfo.timestamp_buffer = QueryInfos[QueryIndex].timestampBuffer;
+		timestampInfo.pass_start_timestamp_offset = 0;
+		timestampInfo.pass_end_timestamp_offset = 8;
+
+		SDL_GPUCopyPassInfo copyPassInfo = { 0 };
+		copyPassInfo.timestamp_info = &timestampInfo;
+
+		SDL_GPUCopyPass *copyPass = SDL_BeginGPUCopyPass2(cmdbuf, &copyPassInfo);
 		SDL_UploadToGPUBuffer(
 			copyPass,
 			&(SDL_GPUTransferBufferLocation){
@@ -499,10 +507,9 @@ static int Draw(Context* context)
 		depthStencilTargetInfo.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
 		depthStencilTargetInfo.stencil_store_op = SDL_GPU_STOREOP_STORE;
 
-		SDL_GPUTimestampInfo timestampInfo = { 0 };
 		timestampInfo.timestamp_buffer = QueryInfos[QueryIndex].timestampBuffer;
-		timestampInfo.pass_start_timestamp_offset = 0;
-		timestampInfo.pass_end_timestamp_offset = 8;
+		timestampInfo.pass_start_timestamp_offset = 16;
+		timestampInfo.pass_end_timestamp_offset = 24;
 
         SDL_GPURenderPassInfo renderPassInfo = { 0 };
         renderPassInfo.color_target_infos = &colorTargetInfo;
@@ -540,7 +547,7 @@ static int Draw(Context* context)
 			&(SDL_GPUBufferRegion) {
 				.buffer = QueryInfos[QueryIndex].timestampBuffer,
 				.offset = 0,
-				.size = 16
+				.size = 32
 			},
 			&(SDL_GPUTransferBufferLocation) {
 				.transfer_buffer = QueryInfos[QueryIndex].transferBuffer,
@@ -555,7 +562,7 @@ static int Draw(Context* context)
 			},
 			&(SDL_GPUTransferBufferLocation) {
 				.transfer_buffer = QueryInfos[QueryIndex].transferBuffer,
-				.offset = 16
+				.offset = 32
 			});
 		SDL_EndGPUCopyPass(copyPass);
     }
@@ -572,9 +579,10 @@ static int Draw(Context* context)
 			);
 
 			float duration = (queryPointer[1] - queryPointer[0]) * TimestampFrequency / 1000000;
-			SDL_Log("timestamp start: %llu, timestamp end: %llu", queryPointer[0], queryPointer[1]);
+			SDL_Log("Frame %i copy pass duration: %fms", PendingQueryFrame, duration);
+			duration = (queryPointer[3] - queryPointer[2]) * TimestampFrequency / 1000000;
 			SDL_Log("Frame %i render pass duration: %fms", PendingQueryFrame, duration);
-			SDL_Log("occlusion: %llu", queryPointer[2]);
+			SDL_Log("occlusion: %llu", queryPointer[4]);
 
 			SDL_UnmapGPUTransferBuffer(context->Device, QueryInfos[PendingQueryIndex].transferBuffer);
 
