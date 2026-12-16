@@ -30,6 +30,22 @@ typedef struct ComputeSpriteInstance
 
 static const Uint32 SPRITE_COUNT = 8192;
 
+typedef struct QueryInfo
+{
+	SDL_GPUBuffer* timestampBuffer;
+	SDL_GPUFence *fence;
+	SDL_GPUTransferBuffer *transferBuffer;
+} QueryInfo;
+
+// Assuming that we get limited by frames in flight.
+#define QUERY_INFO_COUNT 3
+static QueryInfo QueryInfos[QUERY_INFO_COUNT];
+static int QueryIndex;
+static int PendingQueryIndex;
+static int PendingQueryFrame;
+
+static float TimestampFrequency;
+
 static int Init(Context* context)
 {
 	int result = CommonInit(context, 0);
@@ -37,6 +53,13 @@ static int Init(Context* context)
 	{
 		return result;
 	}
+
+	QueryIndex = 0;
+	PendingQueryIndex = 0;
+	PendingQueryFrame = 0;
+	SDL_zeroa(QueryInfos);
+
+	TimestampFrequency = SDL_GetGPUTimestampFrequency(context->Device);
 
 	SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_VSYNC;
 	if (SDL_WindowSupportsGPUPresentMode(
@@ -231,6 +254,24 @@ static int Init(Context* context)
 		}
 	);
 
+	for (Uint32 i = 0 ; i < QUERY_INFO_COUNT; i += 1) {
+		QueryInfos[i].timestampBuffer = SDL_CreateGPUBuffer(
+			context->Device,
+			&(SDL_GPUBufferCreateInfo) {
+				.usage = SDL_GPU_BUFFERUSAGE_QUERY,
+				.size = 16
+			}
+		);
+
+		QueryInfos[i].transferBuffer = SDL_CreateGPUTransferBuffer(
+			context->Device,
+			&(SDL_GPUTransferBufferCreateInfo) {
+				.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
+				.size = 16
+			}
+		);
+	}
+
 	// Transfer the up-front data
 	SDL_GPUTransferBuffer* indexBufferTransferBuffer = SDL_CreateGPUTransferBuffer(
 		context->Device,
@@ -381,17 +422,22 @@ static int Draw(Context* context)
 		);
 		SDL_EndGPUCopyPass(copyPass);
 
+		SDL_GPUTimestampInfo timestampInfo = { 0 };
+		timestampInfo.timestamp_buffer = QueryInfos[QueryIndex].timestampBuffer;
+		timestampInfo.pass_start_timestamp_offset = 0;
+		timestampInfo.pass_end_timestamp_offset = 8;
+
+		SDL_GPUComputePassInfo computePassInfo = { 0 };
+		computePassInfo.num_readwrite_storage_texture_bindings = 0;
+		computePassInfo.readwrite_storage_buffer_bindings = &(SDL_GPUStorageBufferReadWriteBinding){
+			.buffer = SpriteVertexBuffer,
+			.cycle = true
+		};
+		computePassInfo.num_readwrite_storage_buffer_bindings = 1;
+		computePassInfo.timestamp_info = &timestampInfo;
+
 		// Set up compute pass to build vertex buffer
-		SDL_GPUComputePass* computePass = SDL_BeginGPUComputePass(
-			cmdBuf,
-			NULL,
-			0,
-			&(SDL_GPUStorageBufferReadWriteBinding){
-				.buffer = SpriteVertexBuffer,
-				.cycle = true
-			},
-			1
-		);
+		SDL_GPUComputePass* computePass = SDL_BeginGPUComputePass2(cmdBuf, &computePassInfo);
 
 		SDL_BindGPUComputePipeline(computePass, ComputePipeline);
 		SDL_BindGPUComputeStorageBuffers(
@@ -461,9 +507,45 @@ static int Draw(Context* context)
 		);
 
 		SDL_EndGPURenderPass(renderPass);
+
+		copyPass = SDL_BeginGPUCopyPass(cmdBuf);
+		SDL_DownloadFromGPUBuffer(
+			copyPass,
+			&(SDL_GPUBufferRegion){
+				.buffer = QueryInfos[QueryIndex].timestampBuffer,
+				.size = 16
+			},
+			&(SDL_GPUTransferBufferLocation){
+				.transfer_buffer = QueryInfos[QueryIndex].transferBuffer
+			}
+		);
+		SDL_EndGPUCopyPass(copyPass);
 	}
 
-	SDL_SubmitGPUCommandBuffer(cmdBuf);
+	QueryInfos[QueryIndex].fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmdBuf);
+	QueryIndex = (QueryIndex + 1) % QUERY_INFO_COUNT;
+
+	while (QueryInfos[PendingQueryIndex].fence != NULL) {
+		if (SDL_QueryGPUFence(context->Device, QueryInfos[PendingQueryIndex].fence)) {
+			Uint64 *queryPointer = SDL_MapGPUTransferBuffer(
+				context->Device,
+				QueryInfos[PendingQueryIndex].transferBuffer,
+				false
+			);
+
+			SDL_Log("start: %llu, end: %llu", queryPointer[0], queryPointer[1]);
+			float duration = (queryPointer[1] - queryPointer[0]) * TimestampFrequency / 1000000;
+			SDL_Log("Frame %i compute pass duration: %fms", PendingQueryFrame, duration);
+
+			SDL_UnmapGPUTransferBuffer(context->Device, QueryInfos[PendingQueryIndex].transferBuffer);
+
+			SDL_ReleaseGPUFence(context->Device, QueryInfos[PendingQueryIndex].fence);
+			QueryInfos[PendingQueryIndex].fence = NULL;
+
+			PendingQueryIndex = (PendingQueryIndex + 1) % QUERY_INFO_COUNT;
+			PendingQueryFrame += 1;
+		}
+	}
 
 	return 0;
 }
