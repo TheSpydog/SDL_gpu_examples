@@ -40,7 +40,8 @@ static Example* Examples[] =
 	&CompressedTextures_Example,
 	&Bloom_Example,
 	&UploadStride_Example,
-	&Query_Example
+	&Query_Example,
+	&GraphicsStageWrite_Example
 };
 
 bool AppLifecycleWatcher(void *userdata, SDL_Event *event)

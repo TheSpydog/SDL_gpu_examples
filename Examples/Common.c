@@ -54,8 +54,21 @@ SDL_GPUShader* LoadShader(
 	const char* shaderFilename,
 	Uint32 samplerCount,
 	Uint32 uniformBufferCount,
-	Uint32 storageBufferCount,
-	Uint32 storageTextureCount
+	Uint32 readonlyStorageBufferCount,
+	Uint32 readonlyStorageTextureCount)
+{
+	return LoadShader2(device, shaderFilename, samplerCount, uniformBufferCount, readonlyStorageBufferCount, readonlyStorageTextureCount, 0, 0);
+}
+
+SDL_GPUShader* LoadShader2(
+	SDL_GPUDevice* device,
+	const char* shaderFilename,
+	Uint32 samplerCount,
+	Uint32 uniformBufferCount,
+	Uint32 readonlyStorageBufferCount,
+	Uint32 readonlyStorageTextureCount,
+	Uint32 readwriteStorageBufferCount,
+	Uint32 readwriteStorageTextureCount
 ) {
 	// Auto-detect the shader stage from the file name for convenience
 	SDL_GPUShaderStage stage;
@@ -103,7 +116,7 @@ SDL_GPUShader* LoadShader(
 		return NULL;
 	}
 
-	SDL_GPUShaderCreateInfo shaderInfo = {
+	SDL_GPUShaderCreateInfo2 shaderInfo = {
 		.code = code,
 		.code_size = codeSize,
 		.entrypoint = entrypoint,
@@ -111,10 +124,12 @@ SDL_GPUShader* LoadShader(
 		.stage = stage,
 		.num_samplers = samplerCount,
 		.num_uniform_buffers = uniformBufferCount,
-		.num_storage_buffers = storageBufferCount,
-		.num_storage_textures = storageTextureCount
+		.num_readonly_storage_buffers = readonlyStorageBufferCount,
+		.num_readonly_storage_textures = readonlyStorageTextureCount,
+		.num_readwrite_storage_buffers = readwriteStorageBufferCount,
+		.num_readwrite_storage_textures = readwriteStorageTextureCount
 	};
-	SDL_GPUShader* shader = SDL_CreateGPUShader(device, &shaderInfo);
+	SDL_GPUShader* shader = SDL_CreateGPUShader2(device, &shaderInfo);
 	if (shader == NULL)
 	{
 		SDL_Log("Failed to create shader!");
