@@ -8,8 +8,7 @@ float4 main(float4 inColor : TEXCOORD0, float4 fragCoord : SV_Position) : SV_Tar
     WriteTexture.GetDimensions(width, height);
 
     // Atomically increment the counter for this screen pixel
-    uint flatcoord = fragCoord.x + (fragCoord.y * width);
-    InterlockedAdd(OverdrawBuffer[flatcoord], 1);
+    InterlockedAdd(OverdrawBuffer[0], 1);
 
     WriteTexture[int2(fragCoord.xy)] = inColor.gbra;
 	return inColor;

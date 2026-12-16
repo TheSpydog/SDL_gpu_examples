@@ -24,7 +24,7 @@ struct main0_in
 [[ early_fragment_tests ]] fragment main0_out main0(main0_in in [[stage_in]], device type_RWStructuredBuffer_uint& OverdrawBuffer [[buffer(0)]], texture2d<float, access::write> WriteTexture [[texture(0)]], float4 gl_FragCoord [[position]])
 {
     main0_out out = {};
-    uint _44 = atomic_fetch_add_explicit((device atomic_uint*)&OverdrawBuffer._m0[uint(gl_FragCoord.x + (gl_FragCoord.y * float(uint2(WriteTexture.get_width(), WriteTexture.get_height()).x)))], 1u, memory_order_relaxed);
+    uint _31 = atomic_fetch_add_explicit((device atomic_uint*)&OverdrawBuffer._m0[0u], 1u, memory_order_relaxed);
     WriteTexture.write(in.in_var_TEXCOORD0.yzxw, uint2(uint2(int2(gl_FragCoord.xy))));
     out.out_var_SV_Target0 = in.in_var_TEXCOORD0;
     return out;

@@ -10,11 +10,25 @@ static SDL_GPUTexture* SceneDepthTexture;
 static SDL_GPUTexture* StorageWriteTexture;
 static SDL_GPUBuffer* SceneStorageBuffer;
 static SDL_GPUTexture* SceneBufferCopyTexture;
+static SDL_GPUTransferBuffer *SceneTransferBuffer;
 
 static SDL_GPUSampler* NearestSampler;
 
 static float Time;
 static int SceneWidth, SceneHeight;
+
+typedef struct DownloadInfo
+{
+	SDL_GPUFence *fence;
+	SDL_GPUTransferBuffer *transferBuffer;
+} DownloadInfo;
+
+// Assuming that we get limited by frames in flight.
+#define DOWNLOAD_INFO_COUNT 3
+static DownloadInfo DownloadInfos[DOWNLOAD_INFO_COUNT];
+static int DownloadIndex;
+static int PendingDownloadIndex;
+static int PendingDownloadFrame;
 
 static int Init(Context* context)
 {
@@ -23,6 +37,11 @@ static int Init(Context* context)
 	{
 		return result;
 	}
+
+    DownloadIndex = 0;
+	PendingDownloadIndex = 0;
+	PendingDownloadFrame = 0;
+	SDL_zeroa(DownloadInfos);
 
 	// Creates the Shaders & Pipelines
 	{
@@ -176,16 +195,24 @@ static int Init(Context* context)
             context->Device,
             &(SDL_GPUBufferCreateInfo){
                 .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE,
-                .size = SDL_CalculateGPUTextureFormatSize(
-                    SDL_GetGPUSwapchainTextureFormat(context->Device, context->Window),
-                    SceneWidth,
-                    SceneHeight,
-                    1)
+                .size = 4
             }
         );
+
+        SceneTransferBuffer = SDL_CreateGPUTransferBuffer(
+            context->Device,
+            &(SDL_GPUTransferBufferCreateInfo){
+                .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                .size = 4
+            }
+        );
+
+        Uint32 *ptr = SDL_MapGPUTransferBuffer(context->Device, SceneTransferBuffer, false);
+        ptr[0] = 0;
+        SDL_UnmapGPUTransferBuffer(context->Device, SceneTransferBuffer);
 	}
 
-	// Create & Upload Scene Index and Vertex Buffers
+	// Create Buffers
 	{
 		SceneVertexBuffer = SDL_CreateGPUBuffer(
 			context->Device,
@@ -210,6 +237,16 @@ static int Init(Context* context)
 				.size = (sizeof(PositionColorVertex) * 24) + (sizeof(Uint16) * 36)
 			}
 		);
+
+		for (Uint32 i = 0; i < DOWNLOAD_INFO_COUNT; i += 1) {
+			DownloadInfos[i].transferBuffer = SDL_CreateGPUTransferBuffer(
+				context->Device,
+				&(SDL_GPUTransferBufferCreateInfo){
+					.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
+					.size = 4
+				}
+			);
+		}
 
 		PositionColorVertex* transferData = SDL_MapGPUTransferBuffer(
 			context->Device,
@@ -366,6 +403,19 @@ static int Draw(Context* context)
 			.max_depth = 1
 		};
 
+        SDL_GPUCopyPass *clearBufferPass = SDL_BeginGPUCopyPass(cmdbuf);
+        SDL_UploadToGPUBuffer(
+            clearBufferPass,
+            &(SDL_GPUTransferBufferLocation){
+                .transfer_buffer = SceneTransferBuffer
+            },
+            &(SDL_GPUBufferRegion){
+                .buffer = SceneStorageBuffer,
+                .size = 4
+            },
+            false);
+        SDL_EndGPUCopyPass(clearBufferPass);
+
         SDL_GPURenderPass *clearPass = SDL_BeginGPURenderPass(
             cmdbuf,
             &(SDL_GPUColorTargetInfo){
@@ -416,6 +466,18 @@ static int Draw(Context* context)
 		SDL_DrawGPUIndexedPrimitives(renderPass, 36, 1, 0, 0, 0);
 		SDL_EndGPURenderPass(renderPass);
 
+        SDL_GPUCopyPass *copyPass = SDL_BeginGPUCopyPass(cmdbuf);
+        SDL_DownloadFromGPUBuffer(
+            copyPass,
+            &(SDL_GPUBufferRegion){
+                .buffer = SceneStorageBuffer,
+                .size = 4
+            },
+            &(SDL_GPUTransferBufferLocation){
+                .transfer_buffer = DownloadInfos[DownloadIndex].transferBuffer,
+            });
+        SDL_EndGPUCopyPass(copyPass);
+
         // TODO
         // SDL_GPUCopyPassInfo copyPassInfo = { 0 };
         // SDL_GPUCopyPass *copyPass = SDL_BeginGPUCopyPass2(cmdbuf, &copyPassInfo);
@@ -446,7 +508,26 @@ static int Draw(Context* context)
             &blitInfo);
 	}
 
-	SDL_SubmitGPUCommandBuffer(cmdbuf);
+	DownloadInfos[DownloadIndex].fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmdbuf);
+    DownloadIndex = (DownloadIndex + 1) % DOWNLOAD_INFO_COUNT;
+
+	while (DownloadInfos[PendingDownloadIndex].fence != NULL) {
+		if (SDL_QueryGPUFence(context->Device, DownloadInfos[PendingDownloadIndex].fence)) {
+			Uint32 *dataPointer = SDL_MapGPUTransferBuffer(
+				context->Device,
+				DownloadInfos[PendingDownloadIndex].transferBuffer,
+				false
+			);
+			SDL_Log("pixels drawn: %u", dataPointer[0]);
+			SDL_UnmapGPUTransferBuffer(context->Device, DownloadInfos[PendingDownloadIndex].transferBuffer);
+
+			SDL_ReleaseGPUFence(context->Device, DownloadInfos[PendingDownloadIndex].fence);
+			DownloadInfos[PendingDownloadIndex].fence = NULL;
+
+			PendingDownloadIndex = (PendingDownloadIndex + 1) % DOWNLOAD_INFO_COUNT;
+			PendingDownloadFrame += 1;
+		}
+	}
 
 	return 0;
 }
