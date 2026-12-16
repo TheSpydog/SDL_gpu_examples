@@ -30,9 +30,20 @@ SDL_GPUShader* LoadShader(
 	const char* shaderFilename,
 	Uint32 samplerCount,
 	Uint32 uniformBufferCount,
-	Uint32 storageBufferCount,
-	Uint32 storageTextureCount
+	Uint32 readonlyStorageBufferCount,
+	Uint32 readonlyStorageTextureCount);
+
+SDL_GPUShader* LoadShader2(
+	SDL_GPUDevice* device,
+	const char* shaderFilename,
+	Uint32 samplerCount,
+	Uint32 uniformBufferCount,
+	Uint32 readonlyStorageBufferCount,
+	Uint32 readonlyStorageTextureCount,
+	Uint32 readWriteStorageBufferCount,
+	Uint32 readWriteStorageTextureCount
 );
+
 SDL_GPUComputePipeline* CreateComputePipelineFromShader(
 	SDL_GPUDevice* device,
 	const char* shaderFilename,
@@ -44,6 +55,11 @@ typedef struct PositionVertex
 {
 	float x, y, z;
 } PositionVertex;
+
+typedef struct Color
+{
+	Uint8 r, g, b, a;
+} Color;
 
 typedef struct PositionColorVertex
 {
@@ -126,5 +142,7 @@ extern Example TextureTypeTest_Example;
 extern Example CompressedTextures_Example;
 extern Example Bloom_Example;
 extern Example UploadStride_Example;
+extern Example Query_Example;
+extern Example GraphicsStageWrite_Example;
 
 #endif

@@ -1,0 +1,15 @@
+RWTexture2D<float4> WriteTexture : register(u0, space2);
+RWStructuredBuffer<uint> WriteBuffer : register(u1, space2);
+
+[earlydepthstencil]
+float4 main(float4 inColor : TEXCOORD0, float4 fragCoord : SV_Position) : SV_Target0
+{
+    uint width, height;
+    WriteTexture.GetDimensions(width, height);
+
+    // Atomically increment the counter for this screen pixel
+    InterlockedAdd(WriteBuffer[0], 1);
+
+    WriteTexture[int2(fragCoord.xy)] = inColor.gbra;
+	return inColor;
+}
