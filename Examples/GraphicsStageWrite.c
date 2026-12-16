@@ -518,7 +518,7 @@ static int Draw(Context* context)
 				DownloadInfos[PendingDownloadIndex].transferBuffer,
 				false
 			);
-			SDL_Log("pixels drawn: %u", dataPointer[0]);
+			SDL_Log("pixels drawn on frame %u: %u", PendingDownloadFrame, dataPointer[0]);
 			SDL_UnmapGPUTransferBuffer(context->Device, DownloadInfos[PendingDownloadIndex].transferBuffer);
 
 			SDL_ReleaseGPUFence(context->Device, DownloadInfos[PendingDownloadIndex].fence);
